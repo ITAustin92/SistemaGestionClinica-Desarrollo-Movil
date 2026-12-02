@@ -11,8 +11,8 @@ android {
         applicationId = "cl.cmq.salud"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
@@ -30,6 +30,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 apply(from = rootProject.file("gradle/windows-test-paths.gradle"))
 
 dependencies {
+    implementation(libs.retrofit.gson)
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
     implementation(libs.androidx.core)

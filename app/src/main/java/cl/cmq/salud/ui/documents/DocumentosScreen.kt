@@ -28,7 +28,7 @@ fun DocumentosScreen(usuario: Usuario, documentos: List<Documento>, busqueda: St
                 Text("${usuario.nombre} · ${usuario.centro}", color = GrisTexto)
             }
         }
-        item { AvisoInformativo("Tu documentación, en un solo lugar") }
+        item { ConsultaFeriados() }
         item {
             OutlinedTextField(value = busqueda, onValueChange = onBuscar, placeholder = { Text("Buscar documento") },
                 leadingIcon = { Icon(Icons.Outlined.Search, null) }, singleLine = true,
