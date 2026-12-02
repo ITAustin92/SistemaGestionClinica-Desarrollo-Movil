@@ -7,7 +7,7 @@ Aplicación Android para registrar, consultar y revisar documentos laborales y a
 | Integrantes | Ángel Quintero, Food Fontus y Máximo Lugo |
 | Sección | 004-D |
 | Docente | Bastian Lisperguer |
-| Versión | 0.3.0 — Acceso biométrico del revisor |
+| Versión | 0.4.0, código de versión 5 |
 
 ## Objetivo y estado actual
 
@@ -16,6 +16,8 @@ El proyecto busca facilitar la organización y el seguimiento de antecedentes do
 Los usuarios y los documentos iniciales son ficticios. El acceso permite seleccionar perfiles de demostración sin credenciales institucionales. El botón «Verificar identidad y entrar» utiliza la autenticación biométrica del dispositivo. Los documentos añadidos, los adjuntos y las revisiones **permanecen al cerrar y volver a abrir la aplicación**. Al iniciar un nuevo proceso se vuelve a seleccionar el perfil; los datos se recuperan desde SQLite.
 
 ## Funcionalidades disponibles
+
+- Consulta de feriados de Chile desde el listado del funcionario, con carga, resultados, error y reintento.
 
 - Listado de documentos con búsqueda por título y filtros por tipo y estado.
 - Registro con título, tipo, observación y un adjunto.
@@ -61,7 +63,7 @@ Nuevo estado → interfaz actualizada
 | `ui/` | Presentar el estado, recibir acciones y gestionar navegación, contratos de cámara/selector y vista previa. |
 | `viewmodel/` | Gestionar perfil activo, filtros, formulario, validaciones, carga, errores y eventos. Coordinar las operaciones de disco fuera del hilo de la interfaz. |
 | `model/` | Definir usuarios, documentos, adjuntos, revisiones, eventos y estados. |
-| `repository/` | Aplicar restricciones, acceder a SQLite y gestionar los archivos temporales y definitivos. |
+| `repository/` | Aplicar restricciones, acceder a SQLite, gestionar adjuntos y consultar el servicio de feriados. |
 
 `MainActivity`, basada en `FragmentActivity`, inicia Compose y conecta AndroidX Biometric con el ViewModel. `CmqApplication` proporciona las instancias compartidas del repositorio y del almacén de adjuntos. `CmqApp` contiene el `NavHost`, los contratos de Activity Result y los callbacks de navegación. El ViewModel no conoce el `NavController`.
 
@@ -77,6 +79,7 @@ app/src/main/java/cl/cmq/salud/
 │   ├── CmqApp.kt
 │   ├── access/
 │   ├── documents/
+│   │   └── ConsultaFeriados.kt
 │   ├── documentform/
 │   ├── documentdetail/
 │   ├── review/
@@ -84,11 +87,14 @@ app/src/main/java/cl/cmq/salud/
 │   ├── components/          # Componentes reutilizables y visores de imágenes/PDF
 │   └── theme/
 ├── viewmodel/
+│   ├── CmqViewModel.kt
+│   └── FeriadosViewModel.kt
 ├── model/
 └── repository/
     ├── DocumentoRepository.kt
     ├── DemoDocumentoRepository.kt
     ├── RoomDocumentoRepository.kt
+    ├── FeriadosRepository.kt
     ├── ArchivoAdjuntoStore.kt
     └── local/
         ├── DocumentoDatabase.kt  # CmqRoomDatabase y migración
@@ -97,6 +103,23 @@ app/src/main/java/cl/cmq/salud/
         ├── DocumentoEjemploPdf.kt
         └── HelveticaMetricas.kt
 ```
+
+## Consulta de feriados de Chile
+
+Entra como funcionario y pulsa **Consultar feriados de Chile** en el listado de documentos. La aplicación consulta el calendario del año actual del dispositivo mediante [Nager.Date](https://date.nager.at/api/v3/PublicHolidays/2026/CL).
+
+- **Método y ruta** — `GET /api/v3/PublicHolidays/{anio}/CL`.
+- **Respuesta** — una lista JSON. El DTO usa los campos `date` y `localName`.
+- **Mapeo** — el repositorio convierte la fecha a `LocalDate`, valida el año y el nombre, y ordena los resultados por fecha.
+
+```text
+ConsultaFeriados → FeriadosViewModel → FeriadosRepository → Retrofit/Gson → Nager.Date
+Nager.Date → JSON → FeriadoDto → Feriado → StateFlow → Compose
+```
+
+Al abrir el diálogo se consulta el servicio. La interfaz muestra **Cargando** durante la solicitud, **Datos** con la lista o un mensaje de calendario vacío, y **Error** con la opción **Reintentar** si falla. Para comprobar el flujo en Android, abre el calendario con conexión, ciérralo, desactiva la red y vuelve a abrirlo. Tras ver el error, reactiva la conexión y pulsa **Reintentar**.
+
+El calendario requiere Internet. El registro, la edición y la revisión documental funcionan con Room de forma local. El calendario muestra los feriados devueltos para Chile, incluidos los regionales, sin identificarlos por región.
 
 ## Persistencia y archivos
 
@@ -128,14 +151,14 @@ El proyecto incluye Gradle Wrapper. El bytecode de la aplicación se configura p
 
 ## Ejecución en Android Studio
 
-1. Clonar el repositorio y seleccionar la rama que contiene esta versión. La rama de desarrollo inicial es `dev-angel`.
+1. Clonar el repositorio o extraer el ZIP de la versión 0.4.0.
 2. Abrir la carpeta raíz que contiene `settings.gradle.kts` y `gradlew`, en lugar de abrir solamente `app/`.
 3. Instalar los componentes indicados desde **SDK Manager** y esperar a que termine la sincronización de Gradle.
 4. Revisar la configuración de Gradle JDK si hay un problema con Java. El proyecto establece Java 25 como criterio del daemon.
 5. Crear un dispositivo virtual desde **Device Manager**, o conectar un teléfono con depuración USB habilitada y autorizarlo.
 6. Seleccionar el módulo **app**, elegir el dispositivo y ejecutar **Run**.
 
-Android Studio genera `local.properties` con la ruta del SDK de cada equipo. Ese archivo está excluido del repositorio. No se necesita configurar un servidor ni una cuenta externa.
+Android Studio genera `local.properties` con la ruta del SDK de cada equipo. Ese archivo está excluido del repositorio. La consulta de feriados utiliza una API pública y requiere conexión a Internet.
 
 ## Recorrido para probar cámara y persistencia
 
@@ -229,14 +252,28 @@ APK de depuración: `app/build/outputs/apk/debug/app-debug.apk`.
 
 Las pruebas incluyen edición de metadatos sin alterar el adjunto, validaciones, descarte de cambios, fallos de actualización, migración de SQLite v1 a Room v2 en Android 8 y 14 simulados, confirmación/cancelación del borrado, restricciones de eliminación, fallos de transacción, reglas de acceso y revisión, reapertura de SQLite, recuperación de adjuntos e historial, reinicio de la demostración, fallo de escritura, captura JPEG y validación de archivos. Se añaden pruebas del acceso biométrico: rechazo del acceso directo al revisor, intentos fallidos, cancelaciones, resultados tardíos, cambio de perfil, cierre de sesión y sensor simulado en Android 8 con o sin huellas registradas. Las pruebas de integración local utilizan Robolectric; la toma real de fotografías y el recorrido visual deben verificarse en un teléfono o emulador.
 
-Verificación de la integración de Room y CRUD realizada el 2 de noviembre de 2026 en Windows con JBR 25:
+Las cuatro pruebas de feriados cubren el orden y los nombres, el calendario vacío, una fecha inválida y la recuperación tras reintentar. Usan respuestas simuladas para obtener resultados reproducibles.
+
+Verificación de la versión 0.4.0 realizada sobre el ZIP en Windows con JBR 25 el 2 de diciembre de 2026.
 
 | Comprobación | Resultado |
 | --- | --- |
 | `assembleDebug` | Correcto; APK generado. |
-| `testDebugUnitTest` | 57 pruebas, sin fallos ni errores. |
-| `lintDebug` | Sin errores; 17 advertencias. |
-| Captura real y recorrido visual | Pendientes de prueba en un dispositivo. |
+| `testDebugUnitTest` | 61 pruebas, sin fallos ni errores. |
+| Consulta HTTP desde el PC | El endpoint de Chile para 2026 respondió HTTP 200. |
+| APK release firmado y recorrido en el móvil | Pendientes de verificación. |
+
+## APK release firmado
+
+1. En Android Studio, abre **Build → Generate Signed Bundle / APK** y elige **APK**.
+2. Selecciona el keystore de release del equipo y su alias. Guarda la clave y las contraseñas en un lugar privado fuera del repositorio.
+3. Selecciona **release** y genera el APK. Usa **Locate** en la notificación de Android Studio para encontrarlo en el destino elegido.
+4. Copia el APK a **Descargas** del teléfono y ábrelo desde **Archivos**. Android puede pedir autorización para instalar desde esa aplicación.
+5. Abre CMQ Salud desde el menú de aplicaciones. Prueba registro, edición, eliminación, persistencia al reabrir, cámara y consulta de feriados con y sin conexión.
+
+Si hay una instalación previa firmada con otra clave, Android puede rechazar la actualización. Usa otro dispositivo o un emulador si quieres conservar los datos de la instalación anterior. Desinstalarla elimina los documentos y adjuntos locales.
+
+[Generar y firmar un APK en Android Studio](https://developer.android.com/studio/publish/app-signing)
 
 ## Limitaciones y siguientes etapas
 
@@ -265,6 +302,7 @@ Verificación de la integración de Room y CRUD realizada el 2 de noviembre de 2
 | Lifecycle / ViewModel | 2.9.4 |
 | Navigation Compose | 2.9.5 |
 | Kotlin Coroutines | 1.10.2 |
+| Retrofit y conversor Gson | 2.11.0 |
 | AndroidX ExifInterface | 1.4.2 |
 | AndroidX Biometric | 1.1.0 |
 | AndroidX Fragment | 1.8.9 |
