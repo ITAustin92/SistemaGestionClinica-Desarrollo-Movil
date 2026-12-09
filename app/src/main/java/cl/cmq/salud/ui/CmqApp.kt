@@ -18,7 +18,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import cl.cmq.salud.model.*
-import cl.cmq.salud.ui.access.AccesoScreen
+import cl.cmq.salud.ui.access.InicioSesionScreen
 import cl.cmq.salud.ui.components.*
 import cl.cmq.salud.ui.documents.DocumentosScreen
 import cl.cmq.salud.ui.documentform.RegistroDocumentoScreen
@@ -26,6 +26,7 @@ import cl.cmq.salud.ui.documentdetail.DetalleDocumentoScreen
 import cl.cmq.salud.ui.review.PendientesScreen
 import cl.cmq.salud.ui.profile.PerfilScreen
 import cl.cmq.salud.viewmodel.CmqViewModel
+import cl.cmq.salud.viewmodel.EstimacionRevisionUiState
 import java.io.File
 
 private object Rutas {
@@ -39,13 +40,19 @@ private object Rutas {
 }
 
 @Composable
-fun CmqApp(viewModel: CmqViewModel, onAutenticarRevisor: () -> Unit, onConfigurarBiometria: () -> Unit) {
+fun CmqApp(viewModel: CmqViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val nav = rememberNavController()
     val snackbar = remember { SnackbarHostState() }
     var capturaPendiente by rememberSaveable { mutableStateOf<String?>(null) }
     var vistaPrevia by remember { mutableStateOf<Adjunto?>(null) }
+    var detalleTemporal by remember { mutableStateOf<String?>(null) }
+    val cerrarVistaPrevia: () -> Unit = {
+        viewModel.liberarAdjuntoTemporal(detalleTemporal)
+        detalleTemporal = null
+        vistaPrevia = null
+    }
     val camara = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { correcta ->
         capturaPendiente?.let { viewModel.recibirCaptura(it, correcta) }
         capturaPendiente = null
@@ -58,7 +65,7 @@ fun CmqApp(viewModel: CmqViewModel, onAutenticarRevisor: () -> Unit, onConfigura
         else vistaPrevia = adjunto
     }
     val salir: () -> Unit = {
-        vistaPrevia = null
+        cerrarVistaPrevia()
         capturaPendiente?.let(viewModel::cancelarCaptura)
         capturaPendiente = null
         viewModel.salir()
@@ -71,7 +78,7 @@ fun CmqApp(viewModel: CmqViewModel, onAutenticarRevisor: () -> Unit, onConfigura
     // Se conserva la información local, pero no se restaura una sesión institucional ficticia.
     LaunchedEffect(state.usuario) {
         if (state.usuario == null && nav.currentDestination?.route != Rutas.ACCESO) {
-            vistaPrevia = null
+            cerrarVistaPrevia()
             nav.navigate(Rutas.ACCESO) { popUpTo(nav.graph.id) { inclusive = true }; launchSingleTop = true }
         } else if (state.usuario != null && nav.currentDestination?.route == Rutas.ACCESO) {
             nav.navigate(if (state.usuario?.rol == Rol.REVISOR) Rutas.PENDIENTES else Rutas.DOCUMENTOS) {
@@ -88,35 +95,33 @@ fun CmqApp(viewModel: CmqViewModel, onAutenticarRevisor: () -> Unit, onConfigura
             NavHost(navController = nav, startDestination = Rutas.ACCESO,
                 modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 composable(Rutas.ACCESO) {
-                    AccesoScreen(viewModel.usuarios, viewModel.usuarios.find { it.id == state.usuarioSeleccionadoId },
-                        viewModel::seleccionarUsuario, onEntrar = {
-                            if (viewModel.usuarios.find { it.id == state.usuarioSeleccionadoId }?.rol == Rol.REVISOR) onAutenticarRevisor()
-                            else viewModel.entrar()
-                        }, autenticando = state.autenticando, errorAcceso = state.errorAcceso,
-                        puedeConfigurarBiometria = state.puedeConfigurarBiometria, onConfigurarBiometria = onConfigurarBiometria,
-                        onMantenerUsuario = { viewModel.entrarRevisorPorPulsacion() })
+                    InicioSesionScreen(state.autenticando, state.errorAcceso, viewModel::iniciarSesion)
                 }
                 composable(Rutas.DOCUMENTOS) {
                     state.usuario?.let { usuario ->
                         DocumentosScreen(usuario, viewModel.visibles(), state.busqueda, state.filtroTipo, state.filtroEstado,
                             viewModel::buscar, viewModel::filtrarTipo, viewModel::filtrarEstado, viewModel::limpiarFiltros,
-                            onNuevo = { viewModel.nuevoDocumento(); nav.navigate(Rutas.REGISTRO) }, onAbrir = abrir, onSalir = salir)
+                            onNuevo = { viewModel.nuevoDocumento(); nav.navigate(Rutas.REGISTRO) }, onAbrir = abrir, onSalir = salir,
+                            onActualizar = viewModel::actualizarDesdeNube, errorConsulta = state.errorConsulta,
+                            permiteCambios = viewModel.permiteCambios)
                     }
                 }
                 composable(Rutas.PENDIENTES) {
                     state.usuario?.let { PendientesScreen(it, viewModel.visibles(), state.bandejaRevision,
-                        viewModel::seleccionarBandejaRevision, onAbrir = abrir, onSalir = salir) }
+                        viewModel::seleccionarBandejaRevision, onAbrir = abrir, onSalir = salir,
+                        onActualizar = viewModel::actualizarDesdeNube, errorConsulta = state.errorConsulta,
+                        permiteCambios = viewModel.permiteCambios) }
                 }
                 composable(Rutas.PERFIL) {
                     state.usuario?.let { usuario ->
                         val cantidad = state.registros.count { documento ->
                             if (usuario.rol == Rol.FUNCIONARIO) documento.titularId == usuario.id else documento.centro == usuario.centro
                         }
-                        PerfilScreen(usuario, cantidad, onVolver = { nav.popBackStack() }, onReiniciar = viewModel::reiniciar)
+                        PerfilScreen(usuario, cantidad, onVolver = { nav.popBackStack() })
                     }
                 }
                 composable(Rutas.REGISTRO) {
-                    if (state.usuario?.rol == Rol.FUNCIONARIO) {
+                    if (state.usuario?.rol == Rol.FUNCIONARIO && viewModel.permiteCambios) {
                         RegistroDocumentoScreen(state.formulario, viewModel::cambiarTitulo, viewModel::cambiarTipo,
                             viewModel::cambiarObservacion, viewModel::adjuntarDemo,
                             onAdjuntar = {
@@ -149,20 +154,38 @@ fun CmqApp(viewModel: CmqViewModel, onAutenticarRevisor: () -> Unit, onConfigura
                 composable(Rutas.DETALLE, arguments = listOf(navArgument("documentoId") { type = NavType.LongType })) { entry ->
                     val id = entry.arguments?.getLong("documentoId") ?: -1L
                     state.usuario?.let { usuario ->
-                        DetalleDocumentoScreen(viewModel.detalle(id), usuario, state.observacionRevision, state.errorRevision,
+                        val documento = viewModel.detalle(id)
+                        val fechaCarga = documento?.takeIf { it.estado == EstadoDocumento.PENDIENTE }?.fechaCargaChile
+                        var intentoCalendario by remember(id) { mutableIntStateOf(0) }
+                        val estimacion = fechaCarga?.let { fecha ->
+                            val resultado by produceState<EstimacionRevisionUiState>(
+                                EstimacionRevisionUiState.Cargando, id, fecha, intentoCalendario
+                            ) {
+                                value = EstimacionRevisionUiState.Cargando
+                                value = viewModel.estimarRevision(fecha)
+                            }
+                            resultado
+                        }
+                        DetalleDocumentoScreen(documento, usuario, state.observacionRevision, state.errorRevision,
                             viewModel::cambiarRevision,
                             onAprobar = { viewModel.revisar(id, EstadoDocumento.APROBADO) },
                             onRechazar = { viewModel.revisar(id, EstadoDocumento.RECHAZADO) },
-                            onAbrirAdjunto = { ver(viewModel.detalle(id)?.adjunto) },
+                            onAbrirAdjunto = {
+                                viewModel.abrirAdjuntoDocumento(id) { adjunto ->
+                                    detalleTemporal = adjunto.rutaLocal
+                                    ver(adjunto)
+                                }
+                            },
                             onEditar = { if (viewModel.editarDocumento(id)) nav.navigate(Rutas.REGISTRO) },
                             onEliminar = { viewModel.eliminar(id) { nav.popBackStack() } },
-                            onVolver = { nav.popBackStack() }, onSalir = salir)
+                            onVolver = { nav.popBackStack() }, onSalir = salir, permiteCambios = viewModel.permiteCambios,
+                            estimacionRevision = estimacion, onReintentarCalendario = { intentoCalendario++ })
                     }
                 }
             }
         }
     }
-    vistaPrevia?.let { VisorAdjunto(it, onCerrar = { vistaPrevia = null }, onError = viewModel::mostrarMensaje) }
+    vistaPrevia?.let { VisorAdjunto(it, onCerrar = cerrarVistaPrevia, onError = viewModel::mostrarMensaje) }
     if (state.cargando || state.ocupado) Dialog(onDismissRequest = {}) {
         Surface(shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally,

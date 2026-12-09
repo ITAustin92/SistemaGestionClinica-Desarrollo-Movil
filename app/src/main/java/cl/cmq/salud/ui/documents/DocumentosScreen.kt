@@ -18,7 +18,8 @@ import cl.cmq.salud.ui.theme.GrisTexto
 fun DocumentosScreen(usuario: Usuario, documentos: List<Documento>, busqueda: String,
     tipo: TipoDocumento?, estado: EstadoDocumento?, onBuscar: (String) -> Unit,
     onTipo: (TipoDocumento?) -> Unit, onEstado: (EstadoDocumento?) -> Unit,
-    onLimpiar: () -> Unit, onNuevo: () -> Unit, onAbrir: (Long) -> Unit, onSalir: () -> Unit) {
+    onLimpiar: () -> Unit, onNuevo: () -> Unit, onAbrir: (Long) -> Unit, onSalir: () -> Unit,
+    onActualizar: (() -> Unit)? = null, errorConsulta: String? = null, permiteCambios: Boolean = true) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { Encabezado(usuario = usuario, onSalir = onSalir) }
@@ -28,7 +29,12 @@ fun DocumentosScreen(usuario: Usuario, documentos: List<Documento>, busqueda: St
                 Text("${usuario.nombre} · ${usuario.centro}", color = GrisTexto)
             }
         }
-        item { AvisoInformativo("Tu documentación, en un solo lugar") }
+        item { ConsultaFeriados() }
+        if (onActualizar != null) item {
+            OutlinedButton(onClick = onActualizar) { Text("Actualizar documentos") }
+        }
+        if (errorConsulta != null) item { Text(errorConsulta, color = MaterialTheme.colorScheme.error) }
+        if (!permiteCambios) item { Text("Consulta de solo lectura.", color = GrisTexto) }
         item {
             OutlinedTextField(value = busqueda, onValueChange = onBuscar, placeholder = { Text("Buscar documento") },
                 leadingIcon = { Icon(Icons.Outlined.Search, null) }, singleLine = true,
@@ -44,10 +50,10 @@ fun DocumentosScreen(usuario: Usuario, documentos: List<Documento>, busqueda: St
         }
         item { Text("${documentos.size} documentos", color = GrisTexto) }
         if (documentos.isEmpty()) item {
-            SinDocumentos("No hay documentos para mostrar", "Carga un documento o cambia los filtros de búsqueda.", onLimpiar)
+            SinDocumentos("No hay documentos para mostrar", "Cambia los filtros de búsqueda o actualiza la lista.", onLimpiar)
         }
         items(documentos, key = { it.id }) { TarjetaDocumento(it, onAbrir = onAbrir) }
-        item { BotonPrincipal("Nuevo documento", onNuevo, icono = Icons.Outlined.Add) }
+        if (permiteCambios) item { BotonPrincipal("Nuevo documento", onNuevo, icono = Icons.Outlined.Add) }
         item { PieDemostracion() }
     }
 }
