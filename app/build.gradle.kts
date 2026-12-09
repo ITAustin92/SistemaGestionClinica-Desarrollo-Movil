@@ -11,10 +11,13 @@ android {
         applicationId = "cl.cmq.salud"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,11 +28,22 @@ android {
     }
 }
 
+// Public client key. User authorization is enforced by Supabase Auth and RLS.
+val supabasePublishableKey = providers.gradleProperty("cmqSupabasePublishableKey")
+    .orElse("sb_publishable_7W_ADnoy4vFdz_2Yke9_cw_k_bQoEXT").get().trim()
+require(supabasePublishableKey.isEmpty() || supabasePublishableKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))) {
+    "cmqSupabasePublishableKey debe ser una clave publicable de Supabase (sb_publishable_…)."
+}
+android.defaultConfig.buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
+android.defaultConfig.buildConfigField("boolean", "SUPABASE_ESCRITURA_HABILITADA",
+    providers.gradleProperty("cmqHabilitarEscrituraNube").orElse("true").get().toBooleanStrict().toString())
+
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 apply(from = rootProject.file("gradle/windows-test-paths.gradle"))
 
 dependencies {
+    implementation(libs.retrofit.gson)
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
     implementation(libs.androidx.core)
