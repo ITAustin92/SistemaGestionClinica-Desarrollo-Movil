@@ -12,6 +12,10 @@ captures/
 .documentacion/assets/
 .build-logs/
 .tools/
+/.codex-attachments/
+/output/
+*.jks
+*.keystore
 # Documentación local
 Documentacion/
 .documentacion/

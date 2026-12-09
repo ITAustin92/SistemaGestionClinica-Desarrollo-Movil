@@ -16,6 +16,7 @@ room = "2.8.4"
 ksp = "2.3.10"
 
 [libraries]
+retrofit-gson = { module = "com.squareup.retrofit2:converter-gson", version = "2.11.0" }
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 androidx-core = { module = "androidx.core:core-ktx", version.ref = "core" }

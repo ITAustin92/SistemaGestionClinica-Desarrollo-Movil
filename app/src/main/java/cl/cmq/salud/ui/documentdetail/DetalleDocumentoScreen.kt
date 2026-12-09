@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,18 +19,25 @@ import androidx.compose.ui.unit.dp
 import cl.cmq.salud.model.*
 import cl.cmq.salud.ui.components.*
 import cl.cmq.salud.ui.theme.*
+import cl.cmq.salud.viewmodel.EstimacionRevisionUiState
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val formatoRevision = DateTimeFormatter.ofPattern("EEEE d 'de' MMMM 'de' uuuu", Locale.forLanguageTag("es-CL"))
 
 @Composable
 fun DetalleDocumentoScreen(documento: Documento?, usuario: Usuario, observacionRevision: String,
     errorRevision: String?, onObservacion: (String) -> Unit, onAprobar: () -> Unit, onRechazar: () -> Unit,
-    onAbrirAdjunto: () -> Unit, onVolver: () -> Unit, onSalir: () -> Unit, onEliminar: () -> Unit = {}, onEditar: () -> Unit = {}) {
+    onAbrirAdjunto: () -> Unit, onVolver: () -> Unit, onSalir: () -> Unit, onEliminar: () -> Unit = {},
+    onEditar: () -> Unit = {}, permiteCambios: Boolean = true,
+    estimacionRevision: EstimacionRevisionUiState? = null, onReintentarCalendario: () -> Unit = {}) {
     var confirmarEliminacion by rememberSaveable(documento?.id) { mutableStateOf(false) }
-    val puedeEliminar = documento != null && usuario.rol == Rol.FUNCIONARIO &&
+    val puedeEliminar = permiteCambios && documento != null && usuario.rol == Rol.FUNCIONARIO &&
         documento.titularId == usuario.id && documento.estado == EstadoDocumento.PENDIENTE
     if (confirmarEliminacion && puedeEliminar) AlertDialog(
         onDismissRequest = { confirmarEliminacion = false },
         title = { Text("¿Eliminar documento?") },
-        text = { Text("Se eliminará «${documento?.titulo}», su adjunto y su historial de este dispositivo. Esta acción no se puede deshacer.") },
+        text = { Text("Se eliminará «${documento?.titulo}», su adjunto y su historial. Esta acción no se puede deshacer.") },
         confirmButton = { TextButton(onClick = { confirmarEliminacion = false; onEliminar() }) { Text("Eliminar") } },
         dismissButton = { TextButton(onClick = { confirmarEliminacion = false }) { Text("Cancelar") } })
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
@@ -56,7 +64,22 @@ fun DetalleDocumentoScreen(documento: Documento?, usuario: Usuario, observacionR
                     }
                 }
             }
-            if (usuario.rol == Rol.REVISOR && documento.estado == EstadoDocumento.PENDIENTE) {
+            if (documento.estado == EstadoDocumento.PENDIENTE && estimacionRevision != null) {
+                when (estimacionRevision) {
+                    EstimacionRevisionUiState.Cargando ->
+                        AvisoInformativo("Consultando el calendario para estimar la revisión…", Icons.Outlined.CalendarToday)
+                    is EstimacionRevisionUiState.Disponible ->
+                        AvisoInformativo(
+                            "Revisión estimada: ${estimacionRevision.fecha.format(formatoRevision)}",
+                            Icons.Outlined.CalendarToday
+                        )
+                    EstimacionRevisionUiState.Error -> Column {
+                        AvisoInformativo("No se pudo confirmar el día hábil de revisión.", Icons.Outlined.CalendarToday)
+                        TextButton(onClick = onReintentarCalendario) { Text("Reintentar calendario") }
+                    }
+                }
+            }
+            if (permiteCambios && usuario.rol == Rol.REVISOR && documento.estado == EstadoDocumento.PENDIENTE) {
                 ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = Color.White), elevation = CardDefaults.elevatedCardElevation(2.dp)) {
                     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text("Revisión del documento", style = MaterialTheme.typography.titleLarge)

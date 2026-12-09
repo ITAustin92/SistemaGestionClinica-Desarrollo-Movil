@@ -8,18 +8,19 @@ import androidx.lifecycle.ViewModelProvider
 import cl.cmq.salud.ui.CmqApp
 import cl.cmq.salud.ui.theme.CmqTheme
 import cl.cmq.salud.viewmodel.CmqViewModel
-import cl.cmq.salud.ui.access.AutenticacionRevisor
+import cl.cmq.salud.repository.remoto.SupabaseDocumentoRepository
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val repository = (application as CmqApplication).documentoRepository
-        val vm = ViewModelProvider(this, CmqViewModel.factory(repository, (application as CmqApplication).archivos))[CmqViewModel::class.java]
-        val autenticacion = AutenticacionRevisor(this, vm)
+        val nube = requireNotNull(SupabaseDocumentoRepository.configurar())
+        val vm = ViewModelProvider(this,
+            CmqViewModel.factory(repository, (application as CmqApplication).archivos, nube))[CmqViewModel::class.java]
         setContent {
             CmqTheme {
-                CmqApp(vm, onAutenticarRevisor = autenticacion::solicitar, onConfigurarBiometria = autenticacion::configurar)
+                CmqApp(vm)
             }
         }
     }

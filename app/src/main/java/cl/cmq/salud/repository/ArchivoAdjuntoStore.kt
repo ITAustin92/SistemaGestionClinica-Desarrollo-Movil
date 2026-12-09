@@ -113,6 +113,20 @@ class ArchivoAdjuntoStore(private val context: Context) {
         return archivo
     }
 
+    fun prepararAdjuntoRemoto(adjunto: Adjunto, bytes: ByteArray): Adjunto {
+        require(bytes.size.toLong() in 1..MAX_BYTES) { "El adjunto descargado no es válido." }
+        val temporal = File.createTempFile("remoto_", ".adjunto", pendientes)
+        try {
+            temporal.writeBytes(bytes)
+            return describir(temporal, adjunto.nombre).also {
+                require(it.mimeType == adjunto.mimeType) { "El formato del adjunto no coincide." }
+            }
+        } catch (error: Exception) {
+            temporal.delete()
+            throw error
+        }
+    }
+
     private fun esDe(archivo: File, directorio: File) = archivo.canonicalFile.parentFile == directorio.canonicalFile
 
     companion object { const val MAX_BYTES = 10L * 1024 * 1024 }
