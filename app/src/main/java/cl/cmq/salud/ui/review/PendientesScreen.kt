@@ -20,7 +20,8 @@ import cl.cmq.salud.ui.theme.GrisTexto
 
 @Composable
 fun PendientesScreen(usuario: Usuario, documentos: List<Documento>, bandeja: EstadoDocumento,
-    onBandeja: (EstadoDocumento) -> Unit, onAbrir: (Long) -> Unit, onSalir: () -> Unit) {
+    onBandeja: (EstadoDocumento) -> Unit, onAbrir: (Long) -> Unit, onSalir: () -> Unit,
+    onActualizar: (() -> Unit)? = null, errorConsulta: String? = null, permiteCambios: Boolean = true) {
     val titulo = when (bandeja) {
         EstadoDocumento.PENDIENTE -> "Documentos por revisar"
         EstadoDocumento.APROBADO -> "Documentos que aprobé"
@@ -49,6 +50,11 @@ fun PendientesScreen(usuario: Usuario, documentos: List<Documento>, bandeja: Est
         }
         item { AvisoInformativo(if (bandeja == EstadoDocumento.PENDIENTE) "Revisa los antecedentes de tu centro"
             else "Consulta tus decisiones y las observaciones de cada documento", Icons.AutoMirrored.Outlined.FactCheck) }
+        if (onActualizar != null) {
+            item { OutlinedButton(onClick = onActualizar) { Text("Actualizar documentos") } }
+        }
+        if (errorConsulta != null) item { Text(errorConsulta, color = MaterialTheme.colorScheme.error) }
+        if (!permiteCambios) item { Text("Consulta de solo lectura.", color = GrisTexto) }
         item { Text("${documentos.size} documentos", color = GrisTexto) }
         if (documentos.isEmpty()) item {
             when (bandeja) {

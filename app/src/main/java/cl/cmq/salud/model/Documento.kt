@@ -1,5 +1,7 @@
 package cl.cmq.salud.model
 
+import java.time.LocalDate
+
 enum class Rol(val etiqueta: String) { FUNCIONARIO("Funcionario"), REVISOR("Revisor") }
 
 data class Usuario(val id: Long, val nombre: String, val centro: String, val rol: Rol)
@@ -18,6 +20,7 @@ data class Adjunto(
     val tamano: String = "PDF de ejemplo",
     val rutaLocal: String? = null,
     val mimeType: String = "application/pdf",
+    val remoto: Boolean = false,
 )
 
 data class EventoDocumento(val titulo: String, val actor: String, val fecha: String)
@@ -37,4 +40,5 @@ data class Documento(
     val estado: EstadoDocumento = EstadoDocumento.PENDIENTE,
     val revision: RevisionDocumento? = null,
     val historial: List<EventoDocumento> = emptyList(),
+    val fechaCargaChile: LocalDate? = null,
 )

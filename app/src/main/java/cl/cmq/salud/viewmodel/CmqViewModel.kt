@@ -3,9 +3,13 @@ package cl.cmq.salud.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import cl.cmq.salud.BuildConfig
 import cl.cmq.salud.model.*
 import cl.cmq.salud.repository.ArchivoAdjuntoStore
 import cl.cmq.salud.repository.DocumentoRepository
+import cl.cmq.salud.repository.FeriadosRepository
+import cl.cmq.salud.repository.remoto.CambioDocumentoDto
+import cl.cmq.salud.repository.remoto.SupabaseDocumentoRepository
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -17,11 +21,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
+import java.io.IOException
+import java.time.LocalDate
+import java.util.Base64
+import java.util.UUID
+
+sealed interface EstimacionRevisionUiState {
+    data object Cargando : EstimacionRevisionUiState
+    data class Disponible(val fecha: LocalDate) : EstimacionRevisionUiState
+    data object Error : EstimacionRevisionUiState
+}
 
 data class FormularioUiState(
     val titulo: String = "", val tipo: TipoDocumento? = null, val observacion: String = "",
     val documentoOriginal: Documento? = null,
     val adjunto: Adjunto? = null, val errores: Map<String, String> = emptyMap(),
+    val claveRegistro: String = UUID.randomUUID().toString(),
 ) {
     val editando: Boolean get() = documentoOriginal != null
     val tieneCambios: Boolean get() = documentoOriginal?.let {
@@ -40,20 +56,70 @@ data class CmqUiState(
     val autenticando: Boolean = false, val errorAcceso: String? = null,
     val puedeConfigurarBiometria: Boolean = false,
     val bandejaRevision: EstadoDocumento = EstadoDocumento.PENDIENTE,
+    val errorConsulta: String? = null,
 )
 
 class CmqViewModel(private val repository: DocumentoRepository, private val archivos: ArchivoAdjuntoStore,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO) : ViewModel() {
-    private val datos = MutableStateFlow(CmqUiState())
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val nube: SupabaseDocumentoRepository? = null,
+    private val feriados: FeriadosRepository = FeriadosRepository(),
+) : ViewModel() {
+    private val datos = MutableStateFlow(CmqUiState(cargando = nube == null))
+    private var sesionNube: SupabaseDocumentoRepository.Sesion? = null
     private var siguienteSolicitud = 0L
     var solicitudBiometricaPendiente: Long? = null
         private set
     private var usuarioBiometricoId: Long? = null
     val usuarios = repository.usuarios
-    val uiState = combine(datos, repository.documentos) { estado, documentos -> estado.copy(registros = documentos) }
+    val permiteCambios: Boolean get() = nube == null || BuildConfig.SUPABASE_ESCRITURA_HABILITADA
+    val uiState = combine(datos, repository.documentos) { estado, documentos ->
+        if (nube == null) estado.copy(registros = documentos) else estado
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, datos.value)
 
-    init { cargar() }
+    init { if (nube == null) cargar() }
+
+    fun iniciarSesion(correo: String, contrasena: String) {
+        if (datos.value.autenticando || datos.value.usuario != null) return
+        if (correo.isBlank() || contrasena.isEmpty()) {
+            errorAcceso("Ingresa tu correo y contraseña.")
+            return
+        }
+        val servicio = nube ?: return
+        datos.update { it.copy(autenticando = true, errorAcceso = null) }
+        viewModelScope.launch {
+            try {
+                val sesion = servicio.iniciarSesion(correo, contrasena)
+                sesionNube = sesion
+                datos.value = CmqUiState(usuario = sesion.usuario, cargando = false)
+                actualizarDesdeNube()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val mensaje = when {
+                    error is HttpException && error.code() in listOf(400, 401) -> "Correo o contraseña incorrectos."
+                    error is HttpException && error.code() == 429 -> "Espera un momento antes de volver a intentar."
+                    error is IOException && error.message == "La cuenta todavía no tiene un perfil de CMQ Salud." -> error.message!!
+                    else -> "No se pudo iniciar sesión. Revisa tu conexión e inténtalo de nuevo."
+                }
+                errorAcceso(mensaje)
+            }
+        }
+    }
+
+    fun actualizarDesdeNube() {
+        if (sesionNube == null || datos.value.ocupado) return
+        tarea({ recargarNube() }, {}, enError = { error ->
+            datos.update { it.copy(errorConsulta = mensajeNube(error)) }
+        })
+    }
+
+    private suspend fun recargarNube() {
+        val servicio = requireNotNull(nube)
+        val sesion = requireNotNull(sesionNube)
+        val registros = servicio.consultar(sesion)
+        if (sesionNube === sesion) datos.update { it.copy(registros = registros, errorConsulta = null) }
+    }
 
     fun cargar() {
         if (datos.value.ocupado) return
@@ -135,6 +201,7 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
         datos.update { it.copy(autenticando = false, errorAcceso = mensaje, puedeConfigurarBiometria = configurar) }
     }
     fun salir() {
+        sesionNube = null
         solicitudBiometricaPendiente = null
         usuarioBiometricoId = null
         descartarFormulario()
@@ -150,7 +217,8 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
     fun visibles(): List<Documento> {
         val state = datos.value
         val usuario = state.usuario ?: return emptyList()
-        return repository.documentosVisibles(usuario).filter { doc ->
+        val documentos = if (nube == null) repository.documentosVisibles(usuario) else state.registros
+        return documentos.filter { doc ->
             (usuario.rol != Rol.REVISOR || (doc.estado == state.bandejaRevision &&
                 (state.bandejaRevision == EstadoDocumento.PENDIENTE || doc.revision?.revisor == usuario.nombre))) &&
                 doc.titulo.contains(state.busqueda.trim(), ignoreCase = true) &&
@@ -158,11 +226,25 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
                 (state.filtroEstado == null || doc.estado == state.filtroEstado)
         }
     }
-    fun detalle(id: Long): Documento? = datos.value.usuario?.let { repository.buscar(it, id) }
+    fun detalle(id: Long): Documento? = datos.value.usuario?.let { usuario ->
+        if (nube == null) repository.buscar(usuario, id) else datos.value.registros.find { it.id == id }
+    }
+
+    suspend fun estimarRevision(fechaCarga: LocalDate): EstimacionRevisionUiState = try {
+        EstimacionRevisionUiState.Disponible(feriados.proximoDiaHabil(fechaCarga))
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: IOException) {
+        EstimacionRevisionUiState.Error
+    } catch (error: HttpException) {
+        EstimacionRevisionUiState.Error
+    } catch (error: com.google.gson.JsonParseException) {
+        EstimacionRevisionUiState.Error
+    }
     fun editarDocumento(id: Long): Boolean {
-        if (datos.value.ocupado || datos.value.cargando) return false
+        if (!permiteCambios || datos.value.ocupado || datos.value.cargando) return false
         val usuario = datos.value.usuario ?: return false
-        val documento = repository.buscar(usuario, id) ?: return false
+        val documento = detalle(id) ?: return false
         if (usuario.rol != Rol.FUNCIONARIO || documento.titularId != usuario.id || documento.estado != EstadoDocumento.PENDIENTE) {
             mostrarMensaje("Solo puedes editar tus documentos pendientes de revisión.")
             return false
@@ -213,6 +295,7 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
         viewModelScope.launch(ioDispatcher) { archivos.descartar(ruta) }
     }
     fun guardar(onGuardado: (Long) -> Unit) {
+        if (!permiteCambios) return
         val usuario = datos.value.usuario ?: return
         val form = datos.value.formulario
         val errores = buildMap {
@@ -225,19 +308,43 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
         if (errores.isNotEmpty()) return
         tarea({
             val original = form.documentoOriginal
-            if (original != null) {
+            val sesion = sesionNube
+            if (nube != null && sesion != null) {
+                val tipo = requireNotNull(form.tipo)
+                val adjunto = requireNotNull(form.adjunto)
+                val cambio = if (original != null) {
+                    CambioDocumentoDto("editar", original.id, form.titulo, tipo.name, form.observacion)
+                } else {
+                    val efectivo = if (adjunto.rutaLocal != null) adjunto else archivos.crearEjemplo(
+                        Documento(0, usuario.id, usuario.nombre, usuario.centro, form.titulo, tipo, form.observacion,
+                            adjunto, "Documento nuevo")
+                    )
+                    val contenido = try { archivos.archivoDisponible(efectivo).readBytes() }
+                    finally { if (efectivo !== adjunto) archivos.descartar(efectivo.rutaLocal) }
+                    CambioDocumentoDto("crear", titulo = form.titulo, tipo = tipo.name, observacion = form.observacion,
+                        nombre = efectivo.nombre, mime = efectivo.mimeType, archivo = Base64.getEncoder().encodeToString(contenido),
+                        clave = form.claveRegistro)
+                }
+                val id = nube.mutar(sesion, cambio)
+                if (original == null) archivos.descartar(adjunto.rutaLocal)
+                recargarTrasCambio()
+                id
+            } else if (original != null) {
                 repository.actualizar(usuario, original.id, form.titulo, requireNotNull(form.tipo), form.observacion)
                 original.id
             } else repository.registrar(usuario, form.titulo, requireNotNull(form.tipo), form.observacion, requireNotNull(form.adjunto))
         }) { id ->
             datos.update { it.copy(formulario = FormularioUiState(), mensaje =
-                if (form.editando) "Cambios guardados en el dispositivo." else "Documento guardado en el dispositivo.") }
+                if (nube == null) {
+                    if (form.editando) "Cambios guardados en el dispositivo." else "Documento guardado en el dispositivo."
+                } else if (form.editando) "Cambios guardados." else "Documento guardado.") }
             onGuardado(id)
         }
     }
     fun abrirDetalle() { datos.update { it.copy(observacionRevision = "", errorRevision = null) } }
     fun cambiarRevision(valor: String) { datos.update { it.copy(observacionRevision = valor, errorRevision = null) } }
     fun revisar(id: Long, decision: EstadoDocumento) {
+        if (!permiteCambios) return
         val usuario = datos.value.usuario ?: return
         val observacion = datos.value.observacionRevision
         if (decision == EstadoDocumento.RECHAZADO && observacion.isBlank()) {
@@ -246,19 +353,34 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
         if (observacion.length > 500) {
             datos.update { it.copy(errorRevision = "La observación admite hasta 500 caracteres.") }; return
         }
-        tarea({ repository.revisar(usuario, id, decision, observacion) }) {
+        tarea({
+            val sesion = sesionNube
+            if (nube != null && sesion != null) {
+                nube.mutar(sesion, CambioDocumentoDto("revisar", id = id, observacion = observacion, decision = decision.name))
+                recargarTrasCambio()
+            } else repository.revisar(usuario, id, decision, observacion)
+        }) {
             datos.update { it.copy(errorRevision = null, mensaje = "Revisión guardada: ${decision.etiqueta.lowercase()}.") }
         }
     }
     fun eliminar(id: Long, onEliminado: () -> Unit) {
+        if (!permiteCambios) return
         val usuario = datos.value.usuario ?: return
-        tarea({ repository.eliminar(usuario, id) }) {
-            datos.update { it.copy(mensaje = "Documento eliminado del dispositivo.") }
+        tarea({
+            val sesion = sesionNube
+            if (nube != null && sesion != null) {
+                nube.mutar(sesion, CambioDocumentoDto("eliminar", id = id))
+                datos.update { estado -> estado.copy(registros = estado.registros.filterNot { it.id == id }) }
+                recargarTrasCambio()
+            } else repository.eliminar(usuario, id)
+        }) {
+            datos.update { it.copy(mensaje = if (nube == null) "Documento eliminado del dispositivo." else "Documento eliminado.") }
             onEliminado()
         }
     }
 
     fun reiniciar() {
+        if (nube != null) return
         tarea({ repository.reiniciar() }) {
             solicitudBiometricaPendiente = null
             usuarioBiometricoId = null
@@ -266,8 +388,46 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
         }
     }
 
-    /** Toda operación de archivos o SQLite se ejecuta fuera del hilo de la interfaz. */
-    private fun <T> tarea(accion: () -> T, exito: (T) -> Unit) {
+    fun abrirAdjuntoDocumento(id: Long, onDisponible: (Adjunto) -> Unit) {
+        val documento = detalle(id) ?: return
+        val sesion = sesionNube
+        if (nube == null || sesion == null) {
+            onDisponible(documento.adjunto)
+            return
+        }
+        tarea({
+            if (documento.adjunto.remoto) {
+                archivos.prepararAdjuntoRemoto(documento.adjunto, nube.adjunto(sesion, id))
+            } else archivos.crearEjemplo(documento)
+        }, onDisponible)
+    }
+
+    fun liberarAdjuntoTemporal(ruta: String?) {
+        if (ruta != null) viewModelScope.launch(ioDispatcher) { archivos.descartar(ruta) }
+    }
+
+    private suspend fun recargarTrasCambio() {
+        try {
+            recargarNube()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            datos.update { it.copy(errorConsulta = "El cambio se guardó. Pulsa Actualizar para volver a cargar la lista.") }
+        }
+    }
+
+    private fun mensajeNube(error: Exception): String = when {
+        error is HttpException && error.code() == 401 -> "La sesión expiró. Cierra sesión y vuelve a ingresar."
+        error is HttpException && error.code() == 403 -> "Tu perfil no permite realizar esta operación."
+        else -> "No se pudo completar la operación en la nube. Revisa tu conexión y reintenta."
+    }
+
+    /** Toda operación de archivos, SQLite o red se ejecuta fuera del hilo de la interfaz. */
+    private fun <T> tarea(
+        accion: suspend () -> T,
+        exito: (T) -> Unit,
+        enError: ((Exception) -> Unit)?,
+    ) {
         if (datos.value.ocupado || datos.value.cargando || datos.value.errorCarga != null) return
         datos.update { it.copy(ocupado = true) }
         viewModelScope.launch {
@@ -277,19 +437,23 @@ class CmqViewModel(private val repository: DocumentoRepository, private val arch
                 exito(resultado)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                datos.update { it.copy(ocupado = false, mensaje = error.message ?: "No se pudo completar la operación.") }
+                datos.update { it.copy(ocupado = false) }
+                if (enError != null) enError(error)
+                else mostrarMensaje(if (nube != null) mensajeNube(error) else error.message ?: "No se pudo completar la operación.")
             }
         }
     }
+    private fun <T> tarea(accion: suspend () -> T, exito: (T) -> Unit) = tarea(accion, exito, null)
     fun mostrarMensaje(mensaje: String) { datos.update { it.copy(mensaje = mensaje) } }
     fun consumirMensaje() { datos.update { it.copy(mensaje = null) } }
 
     companion object {
-        fun factory(repository: DocumentoRepository, archivos: ArchivoAdjuntoStore): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(repository: DocumentoRepository, archivos: ArchivoAdjuntoStore,
+            nube: SupabaseDocumentoRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 require(modelClass.isAssignableFrom(CmqViewModel::class.java))
-                return CmqViewModel(repository, archivos) as T
+                return CmqViewModel(repository, archivos, nube = nube) as T
             }
         }
     }
